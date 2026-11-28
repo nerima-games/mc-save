@@ -32,6 +32,8 @@ The checkpoint API is generic and does not change the IndexedDB layout version. 
 
 The IndexedDB object-store, index, and record-layout version is independent of the save format version. A layout upgrade changes the adapter's storage contract, not a Minecraft payload schema. Envelope format, version, and integrity checks remain in force after a layout upgrade.
 
+The world index (`mc-save/world-index`) and world bundle (`mc-save/world-bundle`) carry their own versions, both 1. They are stored as ordinary envelopes in the existing `saves` store, so adding them did not change `STORE_LAYOUT_VERSION`.
+
 ## Package releases
 
 Release inputs include `engines`, `packageManager`, the lockfile, exports, and the Changesets entry. Before publishing a change, verify that:
