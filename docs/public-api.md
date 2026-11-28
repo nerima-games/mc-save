@@ -32,6 +32,36 @@ The main operations are `saveTo`, `loadFrom`, and `listFrom`. They use the `Stor
 
 `SaveKey` is a branded key type. For untrusted strings, call `SaveKey.result(raw)` and propagate the `BrandError` before using `.success`. `saveKeyForWorld` already returns `Result<SaveKey, ValidationMessage>`; handle that Result directly.
 
+## World index, flush progress, and world bundles
+
+These three APIs live in `src/application/` and use only `StoragePort`. They add records to the existing `saves` store and do not change the IndexedDB layout version.
+
+### World index
+
+The world index keeps one summary row per world for the world-list screen: name, mode, difficulty, creation and last-played times, play time, an optional thumbnail, and a flag that records whether the last teardown finished. Each row is a durable save of the `mc-save/world-index` format (version 1) under the key `world-index/<encoded world id>` (`WORLD_INDEX_NAMESPACE`). mc-save reserves the `world-index` namespace: consumers must not store their own data under it, because `listWorldIndex` and `removeWorldIndexEntry` treat every record there as an index row. The format version is the index version; later changes use `defineFormat` migrations.
+
+- `putWorldIndexEntry` validates and writes a row with `saveDurably`. `loadWorldIndexEntry` reads it with `loadDurably`. `updateWorldIndexEntry` loads, applies a caller function, re-validates, and writes. It returns `Option.none()` for an absent row and rejects a function that changes the world id.
+- `listWorldIndex` returns `valid` rows sorted by `lastPlayedAt` descending (ties: `createdAt` descending, then world id) and `corrupt` rows as a key and a short reason without the stored cause. A row whose payload world id differs from its key is corrupt. `lastPlayedWorld` returns the first valid row.
+- `removeWorldIndexEntry` removes the row and its previous-value key in one `commitBatch`. An absent row is not an error.
+- `WorldIndexEntry` fields use the brands `WorldName`, `EpochMillis` (`createdAt`, `lastPlayedAt`), `PlayTimeMillis` (`playTimeMs`), and `ThumbnailBase64`. Each brand constructor enforces the limits above, so build a value with `WorldName.result(raw)` (or the constructor, which throws) before calling `putWorldIndexEntry`.
+- Times are caller-supplied epoch milliseconds; mc-save never reads a clock. `updateWorldIndexEntry` is a load followed by a save, not one atomic step. The caller must serialize updates per world, for example under a per-world Web Lock.
+
+### Flush progress
+
+`flushWithProgress(entries, { batchSize?, onProgress? })` commits `SaveBatchEntry` values in order, in groups of `batchSize` (default `DEFAULT_FLUSH_BATCH_SIZE`). It calls `onProgress({ written, total })` before the first group and after each group, and returns the final progress. `batchSize` is a `FlushBatchSize` (positive safe integer), and `written` and `total` are `FlushEntryCount` values (non-negative safe integers).
+
+Each group is atomic; the flush as a whole is not. If a group fails, earlier groups stay committed and the Effect fails with that group's error. Put commit markers last in `entries` and retry by flushing again. A caller that needs all-or-nothing writes uses `saveBatch`.
+
+Because only a group is atomic, reusing the chunk keys that an old head points to can leave a mix of the old head, new chunks, and old chunks when a middle group fails. To keep the old revision readable across a failed flush, either write each revision under different chunk keys or serialize all writes to the same world.
+
+### World bundles
+
+`exportWorld(worldId, { maxBytes? })` returns UTF-8 JSON bytes (`mc-save/world-bundle`, version 1) that hold every envelope of one world. A stored key belongs to a world when its second `/`-separated part is the encoded world id and it is not a `::previous` key. A member key that does not rebuild identically through `saveKeyForWorld` fails the whole export instead of being skipped. The world index row is one of those keys, so it travels with the bundle. Output is deterministic and capped by `DEFAULT_MAX_WORLD_BUNDLE_BYTES`. `maxBytes` is a `SaveMaxBytes`.
+
+`importWorld(bytes, { maxBytes?, maxEntries? })` treats the bytes as untrusted. It checks the byte length before decoding, decodes UTF-8 strictly, validates the header, every key, and every envelope, and writes nothing unless all of them pass. It refuses a world that already has any key, then writes with one `commitBatch` whose puts all expect an absent key. That absence check is per imported key, not an atomic check of the whole world, so the import assumes that world ids do not collide, for example because they are random. A key created by another writer during the import fails with a `StorageError` whose operation is `worldBundle.import:conflict`; other adapter errors keep their operation and cause but lose the key. Errors name locations such as `entries[3]` and never quote file contents or keys from the file. A bundle with a newer version fails with a message that says so. `maxEntries` is a `WorldBundleMaxEntries` (non-negative safe integer), and `maxBytes` is a `SaveMaxBytes`; both are checked again at runtime, so an invalid value fails with `SaveDecodeError`.
+
+The bundle is a single JSON document, not a zip archive. A host that offers a zip file must wrap the bytes itself.
+
 ## Save-slice bundles
 
 The save-slice bundle API uses the contracts from `@nerima-games/mc-kernel`:
