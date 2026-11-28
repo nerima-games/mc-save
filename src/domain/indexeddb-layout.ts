@@ -6,6 +6,7 @@ import {
   makeIdbStoreName,
   makeIdbVersion,
   type IdbDatabaseName,
+  type IdbExceptionName,
   type IdbFactory,
   type IdbIndexName,
   type IdbStoreName,
@@ -24,7 +25,16 @@ export const STORE_LAYOUT_VERSION: IdbVersion = makeIdbVersion(2)
 /** The marker appended to a storage operation when the medium is full. */
 export const QUOTA_EXCEEDED_MARKER = ':quota-exceeded'
 
+/** The marker appended to a storage operation when the browser refuses access to storage. */
+export const PERMISSION_DENIED_MARKER = ':permission-denied'
+
 const QUOTA_EXCEEDED_NAME = makeIdbExceptionName('QuotaExceededError')
+
+// The only DOMException names the platform defines for a refused or insecure storage access.
+const PERMISSION_DENIED_NAMES: ReadonlyArray<IdbExceptionName> = [
+  makeIdbExceptionName('SecurityError'),
+  makeIdbExceptionName('NotAllowedError'),
+]
 
 export type IndexedDbStorageOptions = {
   readonly factory: IdbFactory
@@ -34,10 +44,20 @@ export type IndexedDbStorageOptions = {
 export const isQuotaExceeded = (error: StorageError): boolean =>
   error.operation.endsWith(QUOTA_EXCEEDED_MARKER)
 
-export const isQuotaExceededCause = (cause: unknown): boolean => {
-  if (typeof cause !== 'object' || cause === null) return false
+export const isPermissionDenied = (error: StorageError): boolean =>
+  error.operation.endsWith(PERMISSION_DENIED_MARKER)
+
+const exceptionNameOf = (cause: unknown): IdbExceptionName | undefined => {
+  if (typeof cause !== 'object' || cause === null) return undefined
   const observedName = Result.try({ try: () => Reflect.get(cause, 'name'), catch: (failure) => failure })
-  if (Result.isFailure(observedName)) return false
+  if (Result.isFailure(observedName)) return undefined
   const name = makeIdbExceptionName.result(observedName.success)
-  return Result.isSuccess(name) && name.success === QUOTA_EXCEEDED_NAME
+  return Result.isSuccess(name) ? name.success : undefined
+}
+
+export const isQuotaExceededCause = (cause: unknown): boolean => exceptionNameOf(cause) === QUOTA_EXCEEDED_NAME
+
+export const isPermissionDeniedCause = (cause: unknown): boolean => {
+  const name = exceptionNameOf(cause)
+  return name !== undefined && PERMISSION_DENIED_NAMES.includes(name)
 }

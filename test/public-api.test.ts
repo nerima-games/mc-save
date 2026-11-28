@@ -99,6 +99,8 @@ const expectedRuntimeExports = [
   'InMemoryStorageLayer',
   'failingStorageLayer',
   'withStorageRetry',
+  'classifyStorageFailure',
+  'isStorageConflict',
   'saveKeyForWorld',
   'restoreNullAsUndefined',
   'encodeUndefinedAsNull',

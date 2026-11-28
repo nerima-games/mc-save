@@ -32,6 +32,19 @@ The main operations are `saveTo`, `loadFrom`, and `listFrom`. They use the `Stor
 
 `SaveKey` is a branded key type. For untrusted strings, call `SaveKey.result(raw)` and propagate the `BrandError` before using `.success`. `saveKeyForWorld` already returns `Result<SaveKey, ValidationMessage>`; handle that Result directly.
 
+### Failure kinds
+
+`classifyStorageFailure(error)` maps a `StorageError` or `SaveDecodeError` to a `StorageFailure`, a tagged value with only a `_tag`, so a save-failure screen can choose its reason sentence. The result never includes the storage key, the cause, or the operation text.
+
+| `StorageFailure` | Wording a screen can show (the library returns only the tag) | Comes from |
+| --- | --- | --- |
+| `QuotaExceeded` | The browser's storage quota is insufficient | `operation` ends with `:quota-exceeded`, which the IndexedDB adapter appends for a `QuotaExceededError` cause |
+| `PermissionDenied` | Saving is blocked by browser settings | `operation` ends with `:permission-denied`, which the IndexedDB adapter appends for a `SecurityError` or `NotAllowedError` cause |
+| `VersionConflict` | Another tab changed this world | `operation` ends with `:conflict` (`isStorageConflict`): a `commitBatch` whose `expected` value no longer matched, from either adapter or from `importWorld` (`worldBundle.import:conflict`) |
+| `Other` | Something went wrong while saving | Everything else |
+
+`SecurityError` and `NotAllowedError` are the only causes treated as permission failures; they are the DOMException names the platform defines for insecure or refused access. `ReadOnlyError` and `VersionError` are not. `Other` also covers import errors such as `worldBundle.import:world-exists`, bundle and save decode errors, a blocked database open (`:blocked`), and an incomplete transaction (`:incomplete`).
+
 ## World index, flush progress, and world bundles
 
 These three APIs live in `src/application/` and use only `StoragePort`. They add records to the existing `saves` store and do not change the IndexedDB layout version.
