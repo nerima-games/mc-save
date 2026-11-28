@@ -6,7 +6,9 @@ import {
 } from './brand-types.js'
 import {
   INSERTION_INDEX_NAME,
+  isPermissionDeniedCause,
   isQuotaExceededCause,
+  PERMISSION_DENIED_MARKER,
   QUOTA_EXCEEDED_MARKER,
   SAVE_STORE_NAME,
   STORE_LAYOUT_VERSION,
@@ -23,7 +25,7 @@ const OPEN_OPERATION = StorageOperation('indexeddb.open')
 const TRANSACTION_OPERATION = StorageOperation('indexeddb.transaction')
 const operationWithSuffix = (
   operation: StorageOperation,
-  suffix: ':blocked' | ':incomplete' | typeof QUOTA_EXCEEDED_MARKER,
+  suffix: ':blocked' | ':incomplete' | typeof QUOTA_EXCEEDED_MARKER | typeof PERMISSION_DENIED_MARKER,
 ): StorageOperation => StorageOperation(`${operation}${suffix}`)
 
 const storageError = (
@@ -37,18 +39,18 @@ const storageError = (
     ...(cause === undefined ? {} : { cause }),
   })
 
+const operationForCause = (operation: StorageOperation, cause: unknown): StorageOperation => {
+  if (isQuotaExceededCause(cause)) return operationWithSuffix(operation, QUOTA_EXCEEDED_MARKER)
+  if (isPermissionDeniedCause(cause)) return operationWithSuffix(operation, PERMISSION_DENIED_MARKER)
+  return operation
+}
+
 const failureFor = (
   operation: StorageOperation,
   key: IndexedDbErrorKey | undefined,
   cause: unknown,
 ): StorageError =>
-  cause instanceof StorageError
-    ? cause
-    : storageError(
-        isQuotaExceededCause(cause) ? operationWithSuffix(operation, QUOTA_EXCEEDED_MARKER) : operation,
-        key,
-        cause,
-      )
+  cause instanceof StorageError ? cause : storageError(operationForCause(operation, cause), key, cause)
 
 export const openDatabase = (options: IndexedDbStorageOptions): Effect.Effect<IdbDatabase, StorageError> =>
   Effect.callback<IdbDatabase, StorageError>((resume) => {
