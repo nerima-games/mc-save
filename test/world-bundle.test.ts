@@ -801,11 +801,16 @@ describe('importWorld side effects', () => {
       const inner = yield* fresh()
       const failing: StorageService = {
         ...inner,
-        commitBatch: () => Effect.fail(new StorageError({ operation: 'test.commitBatch' })),
+        commitBatch: () =>
+          Effect.fail(
+            new StorageError({ operation: 'test.commitBatch:quota-exceeded', key: keyOf(world, 'metadata'), cause: 'disk full' }),
+          ),
         put: () => Effect.die('import must write through commitBatch only'),
       }
       const error = yield* failureOf(run(failing, importWorld(bytes)))
-      expect(error).toMatchObject({ _tag: 'StorageError', operation: 'test.commitBatch' })
+      // The operation keeps its `:quota-exceeded` suffix; the file-derived key is dropped from the error.
+      expect(error).toMatchObject({ _tag: 'StorageError', operation: 'test.commitBatch:quota-exceeded', cause: 'disk full' })
+      expect(error).not.toHaveProperty('key')
       expect(yield* sortedKeys(inner)).toEqual([])
     }),
   )
@@ -831,7 +836,7 @@ describe('importWorld side effects', () => {
     }),
   )
 
-  effect('surfaces a racing writer as the adapter conflict and writes none of the bundle', () =>
+  effect('surfaces a racing writer as a key-free import conflict and writes none of the bundle', () =>
     Effect.gen(function* () {
       const bytes = yield* exported(worldEntries(world))
       const inner = yield* fresh()
@@ -843,7 +848,9 @@ describe('importWorld side effects', () => {
           inner.put(racer, racerEnvelope).pipe(Effect.andThen(inner.commitBatch(mutations))),
       }
       const error = yield* failureOf(run(racing, importWorld(bytes)))
-      expect(error).toMatchObject({ _tag: 'StorageError', operation: 'in-memory.commitBatch:conflict', key: racer })
+      expect(error).toMatchObject({ _tag: 'StorageError', operation: 'worldBundle.import:conflict' })
+      expect(error).not.toHaveProperty('key')
+      expect(describeError(error)).not.toContain(racer)
       expect(yield* snapshot(inner)).toEqual([[racer, racerEnvelope]])
     }),
   )

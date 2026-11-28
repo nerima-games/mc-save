@@ -363,12 +363,23 @@ const parseHeader = (document: unknown, maxEntries: WorldBundleMaxEntries): Resu
   return Result.succeed({ worldId: worldId.success, rawEntries: entries })
 }
 
+const CONFLICT_SUFFIX = ':conflict'
+
+const withoutBundleKey = (error: StorageError): StorageError =>
+  error.operation.endsWith(CONFLICT_SUFFIX)
+    ? new StorageError({
+        operation: 'worldBundle.import:conflict',
+        cause: 'another writer created a key of this world during the import; nothing was imported',
+      })
+    : new StorageError({ operation: error.operation, cause: error.cause })
+
 /**
  * Write a bundle produced by `exportWorld` into storage and return its world id.
  *
  * Nothing is written unless the whole bundle validates and the world is absent. The write is one `commitBatch`
- * whose every `Put` expects the key to be absent, so a racing writer surfaces as the adapter's conflict error
- * instead of a merge, and import never overwrites.
+ * whose every `Put` expects the key to be absent, so a racing writer surfaces as a `worldBundle.import:conflict`
+ * error instead of a merge, and import never overwrites. Adapter errors are rebuilt without their `key`, which
+ * comes from the untrusted file and would otherwise appear in the error message.
  */
 export const importWorld = (
   bytes: Uint8Array,
@@ -418,6 +429,6 @@ export const importWorld = (
       }))
     }
 
-    yield* storage.commitBatch(mutations)
+    yield* storage.commitBatch(mutations).pipe(Effect.mapError(withoutBundleKey))
     return header.worldId
   })
