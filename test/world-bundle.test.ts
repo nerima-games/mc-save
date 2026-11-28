@@ -9,7 +9,7 @@ import {
   importWorld,
   type WorldBundleImportOptions,
 } from '../src/application/world-bundle.js'
-import { SaveChecksum, SaveKeyNamespace, SaveKeySegment } from '../src/domain/brand-types.js'
+import { SaveChecksum, SaveKeyNamespace, SaveKeySegment, SaveMaxBytes, WorldBundleMaxEntries } from '../src/domain/brand-types.js'
 import { durablePreviousKey } from '../src/domain/durable-key.js'
 import type { SaveEnvelope } from '../src/domain/envelope.js'
 import { SaveDecodeError, StorageError } from '../src/domain/errors.js'
@@ -260,10 +260,10 @@ describe('exportWorld', () => {
     Effect.gen(function* () {
       const storage = yield* fresh(worldEntries(world))
       const bytes = yield* run(storage, exportWorld(world))
-      const exact = yield* run(storage, exportWorld(world, { maxBytes: bytes.byteLength }))
+      const exact = yield* run(storage, exportWorld(world, { maxBytes: SaveMaxBytes(bytes.byteLength) }))
       expect(exact.byteLength).toBe(bytes.byteLength)
       for (const maxBytes of [bytes.byteLength - 1, 10, 0]) {
-        const error = yield* failureOf(run(storage, exportWorld(world, { maxBytes })))
+        const error = yield* failureOf(run(storage, exportWorld(world, { maxBytes: SaveMaxBytes(maxBytes) })))
         expect(error).toMatchObject({ _tag: 'StorageError', operation: 'worldBundle.export:too-large' })
       }
     }),
@@ -272,9 +272,10 @@ describe('exportWorld', () => {
   effect('rejects an invalid maxBytes option', () =>
     Effect.gen(function* () {
       const storage = yield* fresh(worldEntries(world))
-      for (const maxBytes of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-        const error = yield* failureOf(run(storage, exportWorld(world, { maxBytes })))
+      for (const maxBytes of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '5', null, {}]) {
+        const error = yield* failureOf(run(storage, exportWorld(world, { maxBytes: widen<SaveMaxBytes>(maxBytes) })))
         expect(error).toBeInstanceOf(SaveDecodeError)
+        expect(error).toMatchObject({ reason: 'maxBytes must be a non-negative safe integer' })
       }
     }),
   )
@@ -462,6 +463,17 @@ describe('exportWorld', () => {
     }),
   )
 
+  it('brands the limits as non-negative safe integers', () => {
+    const accepted = (value: number): ReadonlyArray<boolean> => [
+      Result.isSuccess(SaveMaxBytes.result(value)),
+      Result.isSuccess(WorldBundleMaxEntries.result(value)),
+    ]
+    for (const value of [0, 1, Number.MAX_SAFE_INTEGER]) expect(accepted(value), String(value)).toStrictEqual([true, true])
+    for (const value of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(accepted(value), String(value)).toStrictEqual([false, false])
+    }
+  })
+
   it('exports the default limits', () => {
     expect(DEFAULT_MAX_WORLD_BUNDLE_BYTES).toBe(256 * 1024 * 1024)
     expect(DEFAULT_MAX_WORLD_BUNDLE_ENTRIES).toBe(100_000)
@@ -473,10 +485,10 @@ describe('importWorld rejects', () => {
     Effect.gen(function* () {
       // 0xff is neither UTF-8 nor JSON: only a size check that runs first can produce the size error.
       const junk = new Uint8Array(64).fill(0xff)
-      const oversize = yield* importFailure(junk, { maxBytes: 63 })
+      const oversize = yield* importFailure(junk, { maxBytes: SaveMaxBytes(63) })
       expect(oversize).toBeInstanceOf(SaveDecodeError)
       expect(oversize).toMatchObject({ reason: 'bundle exceeds the 63 byte limit' })
-      const withinLimit = yield* importFailure(junk, { maxBytes: 64 })
+      const withinLimit = yield* importFailure(junk, { maxBytes: SaveMaxBytes(64) })
       expect(withinLimit).toMatchObject({ reason: 'bundle is not valid UTF-8' })
     }),
   )
@@ -512,8 +524,20 @@ describe('importWorld rejects', () => {
   effect('invalid limits', () =>
     Effect.gen(function* () {
       const bytes = bundleOf(yield* validBundle())
-      for (const options of [{ maxBytes: -1 }, { maxBytes: 1.5 }, { maxEntries: Number.NaN }, { maxEntries: -2 }]) {
-        expect(yield* importFailure(bytes, options)).toBeInstanceOf(SaveDecodeError)
+      const cases: ReadonlyArray<readonly [unknown, string]> = [
+        [{ maxBytes: -1 }, 'maxBytes'],
+        [{ maxBytes: 1.5 }, 'maxBytes'],
+        [{ maxBytes: '5' }, 'maxBytes'],
+        [{ maxBytes: null }, 'maxBytes'],
+        [{ maxEntries: Number.NaN }, 'maxEntries'],
+        [{ maxEntries: -2 }, 'maxEntries'],
+        [{ maxEntries: '5' }, 'maxEntries'],
+        [{ maxEntries: {} }, 'maxEntries'],
+      ]
+      for (const [options, name] of cases) {
+        const error = yield* importFailure(bytes, widen<WorldBundleImportOptions>(options))
+        expect(error).toBeInstanceOf(SaveDecodeError)
+        expect(error).toMatchObject({ reason: `${name} must be a non-negative safe integer` })
       }
     }),
   )
@@ -621,10 +645,10 @@ describe('importWorld rejects', () => {
     Effect.gen(function* () {
       const base = yield* validBundle()
       const count: number = base['entries'].length
-      const error = yield* importFailure(bundleOf(base), { maxEntries: count - 1 })
+      const error = yield* importFailure(bundleOf(base), { maxEntries: WorldBundleMaxEntries(count - 1) })
       expect(error).toMatchObject({ _tag: 'SaveDecodeError', reason: `bundle exceeds the ${String(count - 1)} entry limit` })
       const storage = yield* fresh()
-      yield* run(storage, importWorld(bundleOf(base), { maxEntries: count }))
+      yield* run(storage, importWorld(bundleOf(base), { maxEntries: WorldBundleMaxEntries(count) }))
       expect(yield* sortedKeys(storage)).toHaveLength(count)
     }),
   )

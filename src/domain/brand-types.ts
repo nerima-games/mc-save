@@ -130,3 +130,45 @@ export type CanonicalizationIssue = string & Brand.Brand<'CanonicalizationIssue'
 export const CanonicalizationIssue: Brand.Constructor<CanonicalizationIssue> = Brand.make(
   (value) => typeof value === 'string' || 'canonicalization issue must be a string',
 )
+
+export type FlushEntryCount = number & Brand.Brand<'FlushEntryCount'>
+export const FlushEntryCount: Brand.Constructor<FlushEntryCount> = Brand.make(
+  (value) => Number.isSafeInteger(value) && value >= 0 || 'flush entry count must be a non-negative safe integer',
+)
+
+export type FlushBatchSize = number & Brand.Brand<'FlushBatchSize'>
+export const FlushBatchSize: Brand.Constructor<FlushBatchSize> = Brand.make(
+  (value) => Number.isSafeInteger(value) && value >= 1 || 'flush batch size must be a positive safe integer',
+)
+
+export type WorldBundleMaxEntries = number & Brand.Brand<'WorldBundleMaxEntries'>
+export const WorldBundleMaxEntries: Brand.Constructor<WorldBundleMaxEntries> = Brand.make(
+  (value) => Number.isSafeInteger(value) && value >= 0 || 'maximum world bundle entry count must be a non-negative safe integer',
+)
+
+export type EpochMillis = number & Brand.Brand<'EpochMillis'>
+export const EpochMillis: Brand.Constructor<EpochMillis> = Brand.make(
+  (value) => Number.isSafeInteger(value) && value >= 0 || 'epoch milliseconds must be a non-negative safe integer',
+)
+
+export type PlayTimeMillis = number & Brand.Brand<'PlayTimeMillis'>
+export const PlayTimeMillis: Brand.Constructor<PlayTimeMillis> = Brand.make(
+  (value) => Number.isSafeInteger(value) && value >= 0 || 'play time milliseconds must be a non-negative safe integer',
+)
+
+export type WorldName = string & Brand.Brand<'WorldName'>
+export const WorldName: Brand.Constructor<WorldName> = Brand.make(
+  (value) =>
+    (typeof value === 'string' && value.trim().length > 0 && value.length <= 64) ||
+    'world name must be non-blank and at most 64 characters',
+)
+
+// Canonical base64 (RFC 4648, with padding): whole quads, `=` only at the end.
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u
+
+export type ThumbnailBase64 = string & Brand.Brand<'ThumbnailBase64'>
+export const ThumbnailBase64: Brand.Constructor<ThumbnailBase64> = Brand.make(
+  (value) =>
+    (typeof value === 'string' && value.length > 0 && value.length <= 65_536 && BASE64_PATTERN.test(value)) ||
+    'thumbnail must be non-empty canonical base64 of at most 65536 characters',
+)

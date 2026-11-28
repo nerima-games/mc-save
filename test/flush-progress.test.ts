@@ -1,6 +1,7 @@
 import { describe, expect } from 'vitest'
 import { Effect, Layer, Result, Schema } from 'effect'
 import { saveBatchEntry, type SaveBatchEntry } from '../src/domain/batch-save.js'
+import { FlushBatchSize, FlushEntryCount } from '../src/domain/brand-types.js'
 import { StorageError, type SaveDecodeError } from '../src/domain/errors.js'
 import { defineFormat as defineFormatResult } from '../src/domain/format.js'
 import {
@@ -40,6 +41,11 @@ const widen = <T,>(value: unknown): T => {
   bag['value'] = value
   return bag['value']
 }
+
+const progressOf = (written: number, total: number): FlushProgress => ({
+  written: FlushEntryCount(written),
+  total: FlushEntryCount(total),
+})
 
 const progressRecorder = (): {
   readonly seen: Array<FlushProgress>
@@ -95,13 +101,13 @@ describe('flushWithProgress', () => {
       const commitSizes: Array<number> = []
       const { seen, onProgress } = progressRecorder()
       return Effect.gen(function* () {
-        const result = yield* flushWithProgress(chunkEntries(count), { batchSize, onProgress })
+        const result = yield* flushWithProgress(chunkEntries(count), { batchSize: FlushBatchSize(batchSize), onProgress })
 
-        const expected: Array<FlushProgress> = [{ written: 0, total: count }]
+        const expected: Array<FlushProgress> = [progressOf(0, count)]
         let written = 0
         for (const size of sizes) {
           written += size
-          expected.push({ written, total: count })
+          expected.push(progressOf(written, count))
         }
         expect(seen).toStrictEqual(expected)
         expect(result).toStrictEqual({ written: count, total: count })
@@ -125,7 +131,7 @@ describe('flushWithProgress', () => {
   effect('uses the default batch size for an explicit undefined batchSize', () => {
     const commitSizes: Array<number> = []
     return Effect.gen(function* () {
-      yield* flushWithProgress(chunkEntries(17), { batchSize: widen<number>(undefined) })
+      yield* flushWithProgress(chunkEntries(17), { batchSize: widen<FlushBatchSize>(undefined) })
       expect(commitSizes).toStrictEqual([16, 1])
     }).pipe(Effect.provide(recordingStorageLayer(commitSizes)))
   })
@@ -133,7 +139,7 @@ describe('flushWithProgress', () => {
   effect('accepts a batchSize larger than the entry count as one commit', () => {
     const commitSizes: Array<number> = []
     return Effect.gen(function* () {
-      const result = yield* flushWithProgress(chunkEntries(3), { batchSize: Number.MAX_SAFE_INTEGER })
+      const result = yield* flushWithProgress(chunkEntries(3), { batchSize: FlushBatchSize(Number.MAX_SAFE_INTEGER) })
       expect(result).toStrictEqual({ written: 3, total: 3 })
       expect(commitSizes).toStrictEqual([3])
     }).pipe(Effect.provide(recordingStorageLayer(commitSizes)))
@@ -145,7 +151,7 @@ describe('flushWithProgress', () => {
       const storage = yield* StoragePort
       const committedAtProgress: Array<number> = []
       yield* flushWithProgress(chunkEntries(5), {
-        batchSize: 2,
+        batchSize: FlushBatchSize(2),
         onProgress: () =>
           Effect.map(storage.keys, (keys) => {
             committedAtProgress.push(keys.length)
@@ -169,7 +175,7 @@ describe('flushWithProgress', () => {
       const commitSizes: Array<number> = []
       const { seen, onProgress } = progressRecorder()
       return Effect.gen(function* () {
-        const error = yield* flipStorageError(flushWithProgress(chunkEntries(6), { batchSize: 2, onProgress }))
+        const error = yield* flipStorageError(flushWithProgress(chunkEntries(6), { batchSize: FlushBatchSize(2), onProgress }))
         expect(error.operation).toBe('test.quota')
 
         const storage = yield* StoragePort
@@ -187,10 +193,10 @@ describe('flushWithProgress', () => {
       const commitSizes: Array<number> = []
       const { seen, onProgress } = progressRecorder()
       return Effect.gen(function* () {
-        yield* flipStorageError(flushWithProgress(chunkEntries(6), { batchSize: 2, onProgress }))
+        yield* flipStorageError(flushWithProgress(chunkEntries(6), { batchSize: FlushBatchSize(2), onProgress }))
         seen.length = 0
 
-        const result = yield* flushWithProgress(chunkEntries(6), { batchSize: 2, onProgress })
+        const result = yield* flushWithProgress(chunkEntries(6), { batchSize: FlushBatchSize(2), onProgress })
         expect(result).toStrictEqual({ written: 6, total: 6 })
         expect(seen).toStrictEqual([
           { written: 0, total: 6 },
@@ -211,7 +217,7 @@ describe('flushWithProgress', () => {
         saveBatchEntry(Chunk, chunkKey(4), { index: 4 }),
       ]
       return Effect.gen(function* () {
-        const error = yield* Effect.flip(flushWithProgress(entries, { batchSize: 2, onProgress }))
+        const error = yield* Effect.flip(flushWithProgress(entries, { batchSize: FlushBatchSize(2), onProgress }))
         expect(error._tag).toBe('SaveDecodeError')
 
         // Group 1 (chunks 0 and 1) committed; group 2 holds the invalid entry, so chunk 2 is
@@ -232,7 +238,7 @@ describe('flushWithProgress', () => {
     const seen: Array<FlushProgress> = []
     return Effect.gen(function* () {
       const result = yield* flushWithProgress(entries, {
-        batchSize: 2,
+        batchSize: FlushBatchSize(2),
         onProgress: (progress) =>
           Effect.sync(() => {
             seen.push(progress)
@@ -279,7 +285,7 @@ describe('flushWithProgress', () => {
     effect('does not call onProgress when an option is invalid', () => {
       const { seen, onProgress } = progressRecorder()
       return Effect.gen(function* () {
-        yield* flipStorageError(flushWithProgress(chunkEntries(2), { batchSize: 0, onProgress }))
+        yield* flipStorageError(flushWithProgress(chunkEntries(2), { batchSize: widen<FlushBatchSize>(0), onProgress }))
         expect(seen).toStrictEqual([])
       }).pipe(Effect.provide(InMemoryStorageLayer))
     })
@@ -315,7 +321,7 @@ describe('flushWithProgress', () => {
       Effect.gen(function* () {
         const failure = new Error('getter failed')
         const hostile = {
-          get batchSize(): number {
+          get batchSize(): FlushBatchSize {
             throw failure
           },
         }
@@ -352,4 +358,28 @@ describe('flushWithProgress', () => {
       expect(commitSizes).toStrictEqual([])
     }).pipe(Effect.provide(recordingStorageLayer(commitSizes)))
   })
+})
+
+describe('flush brands', () => {
+  const accepts = <A,>(brand: { readonly result: (value: A) => Result.Result<unknown, unknown> }, values: ReadonlyArray<A>): void => {
+    for (const value of values) expect(Result.isSuccess(brand.result(value)), String(value)).toBe(true)
+  }
+  const rejects = <A,>(brand: { readonly result: (value: A) => Result.Result<unknown, unknown> }, values: ReadonlyArray<unknown>): void => {
+    for (const value of values) expect(Result.isFailure(brand.result(widen<A>(value))), String(value)).toBe(true)
+  }
+  const notIntegers = [1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '4', null, undefined]
+
+  effect('FlushEntryCount accepts non-negative safe integers only', () =>
+    Effect.sync(() => {
+      accepts(FlushEntryCount, [0, 1, Number.MAX_SAFE_INTEGER])
+      rejects(FlushEntryCount, [-1, ...notIntegers])
+    }),
+  )
+
+  effect('FlushBatchSize accepts positive safe integers only', () =>
+    Effect.sync(() => {
+      accepts(FlushBatchSize, [1, 16, Number.MAX_SAFE_INTEGER])
+      rejects(FlushBatchSize, [0, -1, ...notIntegers])
+    }),
+  )
 })

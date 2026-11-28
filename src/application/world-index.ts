@@ -13,7 +13,15 @@
  */
 import { DIFFICULTIES, GAME_MODES, WorldId, type Difficulty, type GameMode } from '@nerima-games/mc-kernel'
 import { Effect, Option, Result, Schema, SchemaIssue } from 'effect'
-import { SaveKeyNamespace, SaveMaxBytes, ValidationMessage } from '../domain/brand-types.js'
+import {
+  EpochMillis,
+  PlayTimeMillis,
+  SaveKeyNamespace,
+  SaveMaxBytes,
+  ThumbnailBase64,
+  ValidationMessage,
+  WorldName,
+} from '../domain/brand-types.js'
 import { durablePreviousKey, isDurablePreviousKey } from '../domain/durable-key.js'
 import { loadDurably, saveDurably } from '../domain/durable-save.js'
 import { SaveDecodeError, type StorageError } from '../domain/errors.js'
@@ -22,7 +30,7 @@ import type { SaveKey } from '../domain/save-key.js'
 import { saveKeyForWorld } from '../domain/save-key.js'
 import { StoragePort } from '../domain/storage-port.js'
 
-const NAME_MAX_LENGTH = 64
+// The length limit of `ThumbnailBase64`.
 const THUMBNAIL_MAX_LENGTH = 65_536
 // A row is a few hundred bytes plus the thumbnail. A tighter read bound than the
 // 16 MiB default keeps a hostile or bloated row from being fully decoded when the
@@ -31,9 +39,6 @@ const WORLD_INDEX_MAX_BYTES: SaveMaxBytes = SaveMaxBytes(2 * THUMBNAIL_MAX_LENGT
 
 const FORMAT_NAME = 'mc-save/world-index'
 const FORMAT_VERSION = 1
-
-// Canonical base64 (RFC 4648, with padding): whole quads, `=` only at the end.
-const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u
 
 /** Reserved key namespace; the full key is `world-index/<encoded world id>`. */
 export const WORLD_INDEX_NAMESPACE: SaveKeyNamespace = SaveKeyNamespace('world-index')
@@ -50,42 +55,37 @@ const KEY_PREFIX = `${WORLD_INDEX_NAMESPACE}/`
 export type WorldIndexEntry = {
   readonly worldId: WorldId
   /** Non-blank after trimming, at most 64 characters. */
+  readonly name: WorldName
+  readonly mode: GameMode
+  readonly difficulty: Difficulty
+  readonly createdAt: EpochMillis
+  readonly lastPlayedAt: EpochMillis
+  readonly playTimeMs: PlayTimeMillis
+  /** Base64 of a small image, at most 65536 characters. */
+  readonly thumbnail?: ThumbnailBase64
+  /** Whether the last teardown of the world ran to completion. */
+  readonly teardownComplete: boolean
+}
+
+// The wire shape carries the unbranded primitives that the brand schemas below decode.
+type WorldIndexEntryEncoded = {
+  readonly worldId: string
   readonly name: string
   readonly mode: GameMode
   readonly difficulty: Difficulty
   readonly createdAt: number
   readonly lastPlayedAt: number
   readonly playTimeMs: number
-  /** Base64 of a small image, at most 65536 characters. */
   readonly thumbnail?: string
-  /** Whether the last teardown of the world ran to completion. */
   readonly teardownComplete: boolean
 }
 
-type WorldIndexEntryEncoded = Omit<WorldIndexEntry, 'worldId'> & { readonly worldId: string }
-
 const worldIdSchema = Schema.fromBrand('WorldId', WorldId)(Schema.String)
 
-const epochMillisSchema = Schema.Number.pipe(
-  Schema.check(Schema.makeFilter((value) => (Number.isSafeInteger(value) && value >= 0) || 'must be a non-negative safe integer')),
-)
-
-const nameSchema = Schema.String.pipe(
-  Schema.check(
-    Schema.makeFilter((value) => value.trim().length > 0 || 'must not be blank'),
-    Schema.makeFilter((value) => value.length <= NAME_MAX_LENGTH || 'must be at most 64 characters'),
-  ),
-)
-
-const thumbnailSchema = Schema.String.pipe(
-  Schema.check(
-    Schema.makeFilter(
-      (value) =>
-        (value.length > 0 && value.length <= THUMBNAIL_MAX_LENGTH && BASE64_PATTERN.test(value)) ||
-        'must be non-empty base64 of at most 65536 characters',
-    ),
-  ),
-)
+const epochMillisSchema = Schema.fromBrand('EpochMillis', EpochMillis)(Schema.Number)
+const playTimeSchema = Schema.fromBrand('PlayTimeMillis', PlayTimeMillis)(Schema.Number)
+const nameSchema = Schema.fromBrand('WorldName', WorldName)(Schema.String)
+const thumbnailSchema = Schema.fromBrand('ThumbnailBase64', ThumbnailBase64)(Schema.String)
 
 const worldIndexEntrySchema: Schema.Codec<WorldIndexEntry, WorldIndexEntryEncoded> = Schema.Struct({
   worldId: worldIdSchema,
@@ -94,7 +94,7 @@ const worldIndexEntrySchema: Schema.Codec<WorldIndexEntry, WorldIndexEntryEncode
   difficulty: Schema.Literals(DIFFICULTIES),
   createdAt: epochMillisSchema,
   lastPlayedAt: epochMillisSchema,
-  playTimeMs: epochMillisSchema,
+  playTimeMs: playTimeSchema,
   thumbnail: Schema.optionalKey(thumbnailSchema),
   teardownComplete: Schema.Boolean,
 }).pipe(

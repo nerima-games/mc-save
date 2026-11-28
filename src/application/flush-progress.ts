@@ -1,23 +1,24 @@
 import { Effect, Result } from 'effect'
 import { saveBatch, type SaveBatchEntry } from '../domain/batch-save.js'
+import { FlushBatchSize, FlushEntryCount } from '../domain/brand-types.js'
 import { StorageError, type SaveDecodeError } from '../domain/errors.js'
 import type { StoragePort } from '../domain/storage-port.js'
 
-export type FlushProgress = { readonly written: number; readonly total: number }
+export type FlushProgress = { readonly written: FlushEntryCount; readonly total: FlushEntryCount }
 
 export type FlushOptions = {
   /** Entries per atomic commit. Positive safe integer. Default `DEFAULT_FLUSH_BATCH_SIZE`. */
-  readonly batchSize?: number
+  readonly batchSize?: FlushBatchSize
   /** Called with the progress before the first commit and after each commit. Must not fail. */
   readonly onProgress?: (progress: FlushProgress) => Effect.Effect<void>
 }
 
-export const DEFAULT_FLUSH_BATCH_SIZE: number = 16
+export const DEFAULT_FLUSH_BATCH_SIZE: FlushBatchSize = FlushBatchSize(16)
 
 type ProgressCallback = (progress: FlushProgress) => Effect.Effect<void>
 
 type ResolvedFlushOptions = {
-  readonly batchSize: number
+  readonly batchSize: FlushBatchSize
   readonly onProgress: ProgressCallback | undefined
 }
 
@@ -41,13 +42,16 @@ const resolveOptions = (options: FlushOptions | undefined): Result.Result<Resolv
   if (Result.isFailure(fields)) return Result.fail(fields.failure)
 
   const { batchSize, onProgress } = fields.success
-  if (batchSize !== undefined && (typeof batchSize !== 'number' || !Number.isSafeInteger(batchSize) || batchSize < 1)) {
-    return Result.fail(invalid('batchSize must be a positive safe integer'))
-  }
+  // The option arrives untrusted, so a branded type is not proof: the brand constructor checks it again.
+  const checkedBatchSize =
+    batchSize === undefined
+      ? Result.succeed(DEFAULT_FLUSH_BATCH_SIZE)
+      : Result.mapError(FlushBatchSize.result(batchSize), () => invalid('batchSize must be a positive safe integer'))
+  if (Result.isFailure(checkedBatchSize)) return Result.fail(checkedBatchSize.failure)
   if (onProgress !== undefined && !isProgressCallback(onProgress)) {
     return Result.fail(invalid('onProgress must be a function'))
   }
-  return Result.succeed({ batchSize: batchSize === undefined ? DEFAULT_FLUSH_BATCH_SIZE : batchSize, onProgress })
+  return Result.succeed({ batchSize: checkedBatchSize.success, onProgress })
 }
 
 const snapshotEntries = (entries: ReadonlyArray<SaveBatchEntry>): Result.Result<ReadonlyArray<SaveBatchEntry>, StorageError> => {
@@ -92,14 +96,14 @@ export const flushWithProgress = (
   Effect.gen(function* () {
     const { batchSize, onProgress } = yield* Effect.fromResult(resolveOptions(options))
     const snapshot = yield* Effect.fromResult(snapshotEntries(entries))
-    const total = snapshot.length
-    const report = (written: number): Effect.Effect<void> =>
+    const total = FlushEntryCount(snapshot.length)
+    const report = (written: FlushEntryCount): Effect.Effect<void> =>
       onProgress === undefined ? Effect.void : onProgress({ written, total })
 
-    yield* report(0)
-    let written = 0
+    let written = FlushEntryCount(0)
+    yield* report(written)
     while (written < total) {
-      const end = Math.min(total, written + batchSize)
+      const end = FlushEntryCount(Math.min(total, written + batchSize))
       yield* saveBatch(snapshot.slice(written, end))
       written = end
       yield* report(written)

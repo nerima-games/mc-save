@@ -1,7 +1,13 @@
 import { WorldId } from '@nerima-games/mc-kernel'
 import { Effect, Option, Result } from 'effect'
 import { describe, expect } from 'vitest'
-import { StorageOperation } from '../src/domain/brand-types.js'
+import {
+  EpochMillis,
+  PlayTimeMillis,
+  StorageOperation,
+  ThumbnailBase64,
+  WorldName,
+} from '../src/domain/brand-types.js'
 import { durablePreviousKey } from '../src/domain/durable-key.js'
 import type { SaveEnvelope } from '../src/domain/envelope.js'
 import { StorageError } from '../src/domain/errors.js'
@@ -39,19 +45,34 @@ const widen = <T,>(value: unknown): T => {
   return bag['value']
 }
 
-type EntryOverrides = { readonly [K in keyof WorldIndexEntry]?: WorldIndexEntry[K] }
+// The branded fields are overridden with plain values, which `entry` brands through the constructors.
+type PlainFields = {
+  readonly name: string
+  readonly createdAt: number
+  readonly lastPlayedAt: number
+  readonly playTimeMs: number
+  readonly thumbnail: string
+}
+type EntryOverrides = Partial<Omit<WorldIndexEntry, keyof PlainFields> & PlainFields>
 
-const entry = (overrides: EntryOverrides = {}): WorldIndexEntry => ({
-  worldId: WorldId('alpha'),
-  name: 'Alpha',
-  mode: 'survival',
-  difficulty: 'normal',
-  createdAt: 1_000,
-  lastPlayedAt: 2_000,
-  playTimeMs: 500,
-  teardownComplete: true,
-  ...overrides,
-})
+const entry = (overrides: EntryOverrides = {}): WorldIndexEntry => {
+  const { name = 'Alpha', createdAt = 1_000, lastPlayedAt = 2_000, playTimeMs = 500, thumbnail, ...rest } = overrides
+  return {
+    worldId: WorldId('alpha'),
+    mode: 'survival',
+    difficulty: 'normal',
+    teardownComplete: true,
+    ...rest,
+    name: WorldName(name),
+    createdAt: EpochMillis(createdAt),
+    lastPlayedAt: EpochMillis(lastPlayedAt),
+    playTimeMs: PlayTimeMillis(playTimeMs),
+    ...(thumbnail === undefined ? {} : { thumbnail: ThumbnailBase64(thumbnail) }),
+  }
+}
+
+// A row whose plain overrides skip the brand constructors, for values the constructors reject.
+const invalidEntry = (overrides: EntryOverrides): WorldIndexEntry => widen<WorldIndexEntry>({ ...entry(), ...overrides })
 
 const keyOf = (worldId: string): ReturnType<typeof SaveKey> => SaveKey(`world-index/${encodeURIComponent(worldId)}`)
 
@@ -158,21 +179,21 @@ describe('putWorldIndexEntry and loadWorldIndexEntry', () => {
     withStorage(
       Effect.gen(function* () {
         const cases: ReadonlyArray<readonly [string, WorldIndexEntry, string]> = [
-          ['blank name', entry({ name: '   ' }), 'name'],
-          ['empty name', entry({ name: '' }), 'name'],
-          ['65-character name', entry({ name: 'n'.repeat(65) }), 'name'],
-          ['negative createdAt', entry({ createdAt: -1 }), 'createdAt'],
-          ['negative lastPlayedAt', entry({ lastPlayedAt: -1, createdAt: -2 }), 'createdAt, lastPlayedAt'],
-          ['negative playTimeMs', entry({ playTimeMs: -1 }), 'playTimeMs'],
-          ['fractional playTimeMs', entry({ playTimeMs: 1.5 }), 'playTimeMs'],
-          ['unsafe createdAt', entry({ createdAt: Number.MAX_SAFE_INTEGER + 1, lastPlayedAt: Number.MAX_SAFE_INTEGER + 2 }), 'createdAt, lastPlayedAt'],
-          ['NaN playTimeMs', entry({ playTimeMs: Number.NaN }), 'playTimeMs'],
+          ['blank name', invalidEntry({ name: '   ' }), 'name'],
+          ['empty name', invalidEntry({ name: '' }), 'name'],
+          ['65-character name', invalidEntry({ name: 'n'.repeat(65) }), 'name'],
+          ['negative createdAt', invalidEntry({ createdAt: -1 }), 'createdAt'],
+          ['negative lastPlayedAt', invalidEntry({ lastPlayedAt: -1, createdAt: -2 }), 'createdAt, lastPlayedAt'],
+          ['negative playTimeMs', invalidEntry({ playTimeMs: -1 }), 'playTimeMs'],
+          ['fractional playTimeMs', invalidEntry({ playTimeMs: 1.5 }), 'playTimeMs'],
+          ['unsafe createdAt', invalidEntry({ createdAt: Number.MAX_SAFE_INTEGER + 1, lastPlayedAt: Number.MAX_SAFE_INTEGER + 2 }), 'createdAt, lastPlayedAt'],
+          ['NaN playTimeMs', invalidEntry({ playTimeMs: Number.NaN }), 'playTimeMs'],
           ['lastPlayedAt before createdAt', entry({ createdAt: 2_000, lastPlayedAt: 1_999 }), 'lastPlayedAt'],
-          ['oversize thumbnail', entry({ thumbnail: 'A'.repeat(65_540) }), 'thumbnail'],
-          ['non-base64 thumbnail', entry({ thumbnail: 'not base64!' }), 'thumbnail'],
-          ['unpadded thumbnail', entry({ thumbnail: 'aGVsbG8' }), 'thumbnail'],
-          ['misplaced padding', entry({ thumbnail: 'aG=sbG8=' }), 'thumbnail'],
-          ['empty thumbnail', entry({ thumbnail: '' }), 'thumbnail'],
+          ['oversize thumbnail', invalidEntry({ thumbnail: 'A'.repeat(65_540) }), 'thumbnail'],
+          ['non-base64 thumbnail', invalidEntry({ thumbnail: 'not base64!' }), 'thumbnail'],
+          ['unpadded thumbnail', invalidEntry({ thumbnail: 'aGVsbG8' }), 'thumbnail'],
+          ['misplaced padding', invalidEntry({ thumbnail: 'aG=sbG8=' }), 'thumbnail'],
+          ['empty thumbnail', invalidEntry({ thumbnail: '' }), 'thumbnail'],
           ['unknown mode', widen<WorldIndexEntry>({ ...entry(), mode: 'hardcore' }), 'mode'],
           ['unknown difficulty', widen<WorldIndexEntry>({ ...entry(), difficulty: 'nightmare' }), 'difficulty'],
           ['non-boolean teardownComplete', widen<WorldIndexEntry>({ ...entry(), teardownComplete: 'yes' }), 'teardownComplete'],
@@ -210,7 +231,7 @@ describe('putWorldIndexEntry and loadWorldIndexEntry', () => {
   effect('does not echo an oversize thumbnail in the rejection reason', () =>
     withStorage(
       Effect.gen(function* () {
-        const error = yield* Effect.flip(putWorldIndexEntry(entry({ thumbnail: `${'A'.repeat(65_536)}!` })))
+        const error = yield* Effect.flip(putWorldIndexEntry(invalidEntry({ thumbnail: `${'A'.repeat(65_536)}!` })))
         expect(JSON.stringify(error.message).length).toBeLessThan(200)
         expect(error).not.toHaveProperty('cause')
       }),
@@ -226,8 +247,8 @@ describe('updateWorldIndexEntry', () => {
 
         const updated = yield* updateWorldIndexEntry(WorldId('alpha'), (current) => ({
           ...current,
-          lastPlayedAt: 9_000,
-          playTimeMs: current.playTimeMs + 100,
+          lastPlayedAt: EpochMillis(9_000),
+          playTimeMs: PlayTimeMillis(current.playTimeMs + 100),
         }))
 
         const expected = entry({ lastPlayedAt: 9_000, playTimeMs: 600 })
@@ -280,10 +301,10 @@ describe('updateWorldIndexEntry', () => {
         yield* putWorldIndexEntry(entry())
 
         const blankName = yield* Effect.flip(
-          updateWorldIndexEntry(WorldId('alpha'), (current) => ({ ...current, name: ' ' })),
+          updateWorldIndexEntry(WorldId('alpha'), (current) => ({ ...current, name: widen<WorldName>(' ') })),
         )
         const timeTravel = yield* Effect.flip(
-          updateWorldIndexEntry(WorldId('alpha'), (current) => ({ ...current, lastPlayedAt: current.createdAt - 1 })),
+          updateWorldIndexEntry(WorldId('alpha'), (current) => ({ ...current, lastPlayedAt: widen<EpochMillis>(current.createdAt - 1) })),
         )
 
         expect(blankName).toMatchObject({ _tag: 'SaveDecodeError', reason: 'invalid world index entry: name' })
@@ -647,6 +668,44 @@ describe('storage failures', () => {
         expect(error, label).toBeInstanceOf(StorageError)
         expect(error, label).toMatchObject({ _tag: 'StorageError', operation: 'test.failing' })
       }
+    }),
+  )
+})
+
+describe('world index brands', () => {
+  const accepts = <A,>(brand: { readonly result: (value: A) => Result.Result<unknown, unknown> }, values: ReadonlyArray<A>): void => {
+    for (const value of values) expect(Result.isSuccess(brand.result(value)), String(value)).toBe(true)
+  }
+  const rejects = <A,>(brand: { readonly result: (value: A) => Result.Result<unknown, unknown> }, values: ReadonlyArray<unknown>): void => {
+    for (const value of values) expect(Result.isFailure(brand.result(widen<A>(value))), String(value)).toBe(true)
+  }
+  const notNonNegativeIntegers = [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '4', null, undefined]
+
+  effect('EpochMillis accepts non-negative safe integers only', () =>
+    Effect.sync(() => {
+      accepts(EpochMillis, [0, 1_000, Number.MAX_SAFE_INTEGER])
+      rejects(EpochMillis, notNonNegativeIntegers)
+    }),
+  )
+
+  effect('PlayTimeMillis accepts non-negative safe integers only', () =>
+    Effect.sync(() => {
+      accepts(PlayTimeMillis, [0, 500, Number.MAX_SAFE_INTEGER])
+      rejects(PlayTimeMillis, notNonNegativeIntegers)
+    }),
+  )
+
+  effect('WorldName is non-blank after trimming and at most 64 characters', () =>
+    Effect.sync(() => {
+      accepts(WorldName, ['a', ' a ', 'n'.repeat(64)])
+      rejects(WorldName, ['', '   ', '\t\n', 'n'.repeat(65), null, 5, undefined])
+    }),
+  )
+
+  effect('ThumbnailBase64 is non-empty canonical padded base64 of at most 65536 characters', () =>
+    Effect.sync(() => {
+      accepts(ThumbnailBase64, ['aGVsbG8=', 'aGVs', 'aA==', 'A'.repeat(65_536)])
+      rejects(ThumbnailBase64, ['', 'aGVsbG8', 'aG=sbG8=', 'not base64!', 'A'.repeat(65_540), 'A'.repeat(65_537), null, 5, undefined])
     }),
   )
 })

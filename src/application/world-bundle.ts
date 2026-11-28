@@ -11,8 +11,8 @@
  * bytes are decoded, and no error carries file contents: failures name a location such as `entries[3]` only.
  */
 import { WorldId } from '@nerima-games/mc-kernel'
-import { Effect, Option, Result, Schema } from 'effect'
-import { SaveKeyNamespace, SaveKeySegment } from '../domain/brand-types.js'
+import { Effect, Option, Result, Schema, type Brand } from 'effect'
+import { SaveKeyNamespace, SaveKeySegment, SaveMaxBytes, WorldBundleMaxEntries } from '../domain/brand-types.js'
 import { DURABLE_PREVIOUS_SUFFIX, isDurablePreviousKey } from '../domain/durable-key.js'
 import { SaveEnvelopeSchema, type SaveEnvelope } from '../domain/envelope.js'
 import { SaveDecodeError, StorageError } from '../domain/errors.js'
@@ -20,16 +20,16 @@ import { validateSaveEnvelope } from '../domain/integrity.js'
 import { saveKeyForWorld, type SaveKey } from '../domain/save-key.js'
 import { StoragePort, type StorageMutation } from '../domain/storage-port.js'
 
-export const DEFAULT_MAX_WORLD_BUNDLE_BYTES: number = 256 * 1024 * 1024
-export const DEFAULT_MAX_WORLD_BUNDLE_ENTRIES: number = 100_000
+export const DEFAULT_MAX_WORLD_BUNDLE_BYTES: SaveMaxBytes = SaveMaxBytes(256 * 1024 * 1024)
+export const DEFAULT_MAX_WORLD_BUNDLE_ENTRIES: WorldBundleMaxEntries = WorldBundleMaxEntries(100_000)
 
 export type WorldBundleExportOptions = {
-  readonly maxBytes?: number
+  readonly maxBytes?: SaveMaxBytes
 }
 
 export type WorldBundleImportOptions = {
-  readonly maxBytes?: number
-  readonly maxEntries?: number
+  readonly maxBytes?: SaveMaxBytes
+  readonly maxEntries?: WorldBundleMaxEntries
 }
 
 const BUNDLE_NAME = 'mc-save/world-bundle'
@@ -46,18 +46,17 @@ const bundleDecodeError = (reason: string, version: number = 0): SaveDecodeError
 const invalidLimit = (name: string): SaveDecodeError =>
   bundleDecodeError(`${name} must be a non-negative safe integer`)
 
-const isNonNegativeSafeInteger = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-// Options are caller-supplied: a getter may throw, so the read happens inside Result.try.
-const readLimit = (
+// Options are caller-supplied: a getter may throw, so the read happens inside Result.try. The option types are
+// branded, but the value is untrusted at runtime, so the brand constructor checks it again.
+const readLimit = <Limit extends number & Brand.Brand<string>>(
   options: unknown,
   name: 'maxBytes' | 'maxEntries',
-  fallback: number,
-): Result.Result<number, SaveDecodeError> => {
+  fallback: Limit,
+  limitBrand: { readonly result: (value: number) => Result.Result<Limit, unknown> },
+): Result.Result<Limit, SaveDecodeError> => {
   if (options === undefined) return Result.succeed(fallback)
   if (!isRecord(options)) return Result.fail(bundleDecodeError('options must be an object'))
   return Result.flatMap(
@@ -66,8 +65,10 @@ const readLimit = (
       catch: () => bundleDecodeError('options could not be read'),
     }),
     (value) => {
-      const limit = value === undefined ? fallback : value
-      return isNonNegativeSafeInteger(limit) ? Result.succeed(limit) : Result.fail(invalidLimit(name))
+      if (value === undefined) return Result.succeed(fallback)
+      return typeof value === 'number'
+        ? Result.mapError(limitBrand.result(value), () => invalidLimit(name))
+        : Result.fail(invalidLimit(name))
     },
   )
 }
@@ -225,7 +226,7 @@ export const exportWorld = (
   options?: WorldBundleExportOptions,
 ): Effect.Effect<Uint8Array, StorageError | SaveDecodeError, StoragePort> =>
   Effect.gen(function* () {
-    const maxBytes = yield* Effect.fromResult(readLimit(options, 'maxBytes', DEFAULT_MAX_WORLD_BUNDLE_BYTES))
+    const maxBytes = yield* Effect.fromResult(readLimit(options, 'maxBytes', DEFAULT_MAX_WORLD_BUNDLE_BYTES, SaveMaxBytes))
     const checked = yield* Effect.fromResult(checkedWorldId(worldId))
     const encodedWorldId = yield* Effect.fromResult(encodeWorldIdSegment(checked))
     const storage = yield* StoragePort
@@ -336,7 +337,7 @@ type BundleHeader = {
   readonly rawEntries: ReadonlyArray<unknown>
 }
 
-const parseHeader = (document: unknown, maxEntries: number): Result.Result<BundleHeader, SaveDecodeError> => {
+const parseHeader = (document: unknown, maxEntries: WorldBundleMaxEntries): Result.Result<BundleHeader, SaveDecodeError> => {
   if (!isRecord(document) || !hasOnlyKeys(document, ['bundle', 'version', 'worldId', 'entries'])) {
     return Result.fail(bundleDecodeError('document is not a world bundle'))
   }
@@ -374,8 +375,10 @@ export const importWorld = (
   options?: WorldBundleImportOptions,
 ): Effect.Effect<WorldId, StorageError | SaveDecodeError, StoragePort> =>
   Effect.gen(function* () {
-    const maxBytes = yield* Effect.fromResult(readLimit(options, 'maxBytes', DEFAULT_MAX_WORLD_BUNDLE_BYTES))
-    const maxEntries = yield* Effect.fromResult(readLimit(options, 'maxEntries', DEFAULT_MAX_WORLD_BUNDLE_ENTRIES))
+    const maxBytes = yield* Effect.fromResult(readLimit(options, 'maxBytes', DEFAULT_MAX_WORLD_BUNDLE_BYTES, SaveMaxBytes))
+    const maxEntries = yield* Effect.fromResult(
+      readLimit(options, 'maxEntries', DEFAULT_MAX_WORLD_BUNDLE_ENTRIES, WorldBundleMaxEntries),
+    )
 
     // The size check precedes decoding so an oversized input never allocates a string.
     if (!(bytes instanceof Uint8Array)) return yield* Effect.fail(bundleDecodeError('bundle must be a Uint8Array'))
