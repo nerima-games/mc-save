@@ -240,6 +240,30 @@ describe('putWorldIndexEntry and loadWorldIndexEntry', () => {
 })
 
 describe('updateWorldIndexEntry', () => {
+  effect('persists both teardown flag transitions and preserves other worlds through deletion', () =>
+    withStorage(
+      Effect.gen(function* () {
+        for (const initial of [false, true]) {
+          const alpha = entry({ teardownComplete: initial })
+          const beta = entry({ worldId: WorldId('beta'), teardownComplete: !initial })
+          yield* putWorldIndexEntry(alpha)
+          yield* putWorldIndexEntry(beta)
+          for (const flag of [!initial, initial]) {
+            const expected = { ...alpha, teardownComplete: flag }
+            expect(yield* updateWorldIndexEntry(alpha.worldId, (row) => ({ ...row, teardownComplete: flag }))).toStrictEqual(Option.some(expected))
+            expect(yield* loadWorldIndexEntry(alpha.worldId)).toStrictEqual(Option.some(expected))
+            expect((yield* listWorldIndex()).valid).toContainEqual(expected)
+            expect(yield* loadWorldIndexEntry(beta.worldId)).toStrictEqual(Option.some(beta))
+          }
+          yield* removeWorldIndexEntry(alpha.worldId)
+          expect(yield* loadWorldIndexEntry(alpha.worldId)).toStrictEqual(Option.none())
+          expect((yield* listWorldIndex()).valid).toStrictEqual([beta])
+          yield* removeWorldIndexEntry(beta.worldId)
+        }
+      }),
+    ),
+  )
+
   effect('applies the update, returns the new row and keeps the old one as previous', () =>
     withStorage(
       Effect.gen(function* () {
