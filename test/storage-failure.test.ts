@@ -1,9 +1,11 @@
 import { WorldId } from '@nerima-games/mc-kernel'
-import { Effect, Option, Result } from 'effect'
+import { Effect, Option, Result, Schema } from 'effect'
 import { describe, expect } from 'vitest'
 import { exportWorld, importWorld } from '../src/application/world-bundle.js'
 import { SaveKeyNamespace, SaveKeySegment } from '../src/domain/brand-types.js'
 import { SaveDecodeError, StorageError } from '../src/domain/errors.js'
+import { saveDurably } from '../src/domain/durable-save.js'
+import { defineFormat } from '../src/domain/format.js'
 import { isPermissionDeniedCause } from '../src/domain/indexeddb-layout.js'
 import { indexedDbStorageLayer } from '../src/domain/indexeddb-storage.js'
 import { makeIdbDatabaseName } from '../src/domain/indexeddb-surface.js'
@@ -50,6 +52,41 @@ const seeded = Effect.gen(function* () {
 const exportedBundle = Effect.gen(function* () {
   const storage = yield* seeded
   return yield* exportWorld(world).pipe(Effect.provideService(StoragePort, storage))
+})
+
+const format = Result.getOrThrow(defineFormat({ name: 'failure-save', version: 1, schema: Schema.Struct({ n: Schema.Number }) }))
+
+describe('classification through durable saves', () => {
+  effect('classifies failures from IndexedDB writes', () =>
+    Effect.gen(function* () {
+      for (const { name, tag } of [
+        { name: 'QuotaExceededError', tag: 'QuotaExceeded' },
+        { name: 'SecurityError', tag: 'PermissionDenied' },
+        { name: 'NotAllowedError', tag: 'PermissionDenied' },
+        { name: 'UnknownError', tag: 'Other' },
+      ]) {
+        const factory = makeFakeIndexedDb()
+        factory.failNextWrite(name, 'injected by the test')
+        const error = yield* Effect.flip(saveDurably(format, A, { n: 1 })).pipe(
+          Effect.provide(indexedDbStorageLayer({ factory, databaseName: DATABASE })),
+        )
+        expect(classifyStorageFailure(error), name).toStrictEqual({ _tag: tag })
+      }
+    }),
+  )
+
+  effect('classifies a competing write when the durable save expectation is stale', () =>
+    Effect.gen(function* () {
+      const inner = yield* makeInMemoryStorage
+      const racing: StorageService = {
+        ...inner,
+        commitBatch: (mutations) => inner.put(A, envelope({ winner: true })).pipe(Effect.andThen(inner.commitBatch(mutations))),
+      }
+      const error = yield* Effect.flip(saveDurably(format, A, { n: 1 }).pipe(Effect.provideService(StoragePort, racing)))
+      expect(classifyStorageFailure(error)).toStrictEqual({ _tag: 'VersionConflict' })
+      expect(yield* inner.get(A)).toStrictEqual(Option.some(envelope({ winner: true })))
+    }),
+  )
 })
 
 describe('classifyStorageFailure on errors the adapters really produce', () => {
