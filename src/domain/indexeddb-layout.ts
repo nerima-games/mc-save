@@ -47,6 +47,9 @@ export const isQuotaExceeded = (error: StorageError): boolean =>
 export const isPermissionDenied = (error: StorageError): boolean =>
   error.operation.endsWith(PERMISSION_DENIED_MARKER)
 
+// What `IDBDatabase.transaction` throws once the connection is closed or closing.
+const CLOSED_CONNECTION_NAME = makeIdbExceptionName('InvalidStateError')
+
 const exceptionNameOf = (cause: unknown): IdbExceptionName | undefined => {
   if (typeof cause !== 'object' || cause === null) return undefined
   const observedName = Result.try({ try: () => Reflect.get(cause, 'name'), catch: (failure) => failure })
@@ -54,6 +57,9 @@ const exceptionNameOf = (cause: unknown): IdbExceptionName | undefined => {
   const name = makeIdbExceptionName.result(observedName.success)
   return Result.isSuccess(name) ? name.success : undefined
 }
+
+export const isClosedConnectionCause = (cause: unknown): boolean =>
+  exceptionNameOf(cause) === CLOSED_CONNECTION_NAME
 
 export const isQuotaExceededCause = (cause: unknown): boolean => exceptionNameOf(cause) === QUOTA_EXCEEDED_NAME
 

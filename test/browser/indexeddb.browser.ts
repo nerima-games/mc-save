@@ -53,3 +53,22 @@ effect('serializes compare-and-set commits across independent IndexedDB connecti
     }),
   ),
 )
+
+effect('reopens a connection the browser closed for a database deletion', () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const databaseName = makeIdbDatabaseName(`mc-save/browser/reconnect/${databaseSequence++}`)
+      const storage = yield* makeIndexedDbStorage({ databaseName, factory: indexedDB })
+      const key = SaveKey('reconnect')
+      const envelope = sealedTestEnvelope('mc-save/test/browser-reconnect', 1, { value: 1 })
+      yield* storage.put(key, envelope)
+
+      yield* Effect.callback<void>((resume) => {
+        indexedDB.deleteDatabase(databaseName).onsuccess = () => resume(Effect.void)
+      })
+
+      yield* storage.put(key, envelope)
+      expect(Option.isSome(yield* storage.get(key))).toBe(true)
+    }),
+  ),
+)

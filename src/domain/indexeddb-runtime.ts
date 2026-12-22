@@ -6,6 +6,7 @@ import {
 } from './brand-types.js'
 import {
   INSERTION_INDEX_NAME,
+  isClosedConnectionCause,
   isPermissionDeniedCause,
   isQuotaExceededCause,
   PERMISSION_DENIED_MARKER,
@@ -176,6 +177,7 @@ export const runTransaction = <A>(
     onResult: (request: IdbRequest, next: (result: unknown) => void) => void,
     fail: (cause: unknown) => void,
   ) => void,
+  onClosedConnection?: () => void,
 ): Effect.Effect<A, StorageError> =>
   Effect.callback<A, StorageError>((resume) => {
     const checkedKey = key === undefined ? Result.succeed(undefined) : SaveKey.result(key)
@@ -208,6 +210,7 @@ export const runTransaction = <A>(
       catch: (cause) => cause,
     })
     if (Result.isFailure(created)) {
+      if (isClosedConnectionCause(created.failure)) onClosedConnection?.()
       settleFailure(created.failure)
       return
     }

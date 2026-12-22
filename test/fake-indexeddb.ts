@@ -220,6 +220,8 @@ export type FakeIndexedDb = IdbFactory & {
    * for why this is injected rather than reached.
    */
   readonly corruptNextAbort: (failure: IdbDomException) => void
+  /** Close every connection to `name` the way a browser does when it loses the database. */
+  readonly forceClose: (name: string) => void
   /** Hold `name` open at `version`, so the next open of a higher version blocks. */
   readonly holdOpenAt: (name: string, version: number) => void
   /** Every database name that exists, for the row #9 port. */
@@ -837,6 +839,12 @@ export const makeFakeIndexedDb = (): FakeIndexedDb => {
     },
     corruptNextAbort: (failure) => {
       pendingAbortFailure = failure
+    },
+    forceClose: (name) => {
+      const state = ensureDatabase(name)
+      for (const connection of [...state.connections]) {
+        connection.database?.close()
+      }
     },
     holdOpenAt: (name, version) => {
       const state = ensureDatabase(name)
