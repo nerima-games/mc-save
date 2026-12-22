@@ -1,5 +1,17 @@
 # @nerima-games/mc-save
 
+## 0.9.0
+
+### Minor Changes
+
+- Add `classifyStorageFailure` and `isStorageConflict` so a save-failure screen can choose wording from a key-free `StorageFailure` kind (`QuotaExceeded`, `PermissionDenied`, `VersionConflict`, `Other`), and mark IndexedDB `SecurityError` and `NotAllowedError` failures with a `:permission-denied` operation suffix.
+
+- Add a world index (`putWorldIndexEntry`, `listWorldIndex`, `lastPlayedWorld`, and related functions), `flushWithProgress` for chunk flushes with progress reports, and `exportWorld` / `importWorld` for moving one world as a JSON bundle. All three use the existing `saves` store; the IndexedDB layout version is unchanged.
+
+### Patch Changes
+
+- Update vulnerable Vite and semver dependencies.
+
 ## 0.8.0
 
 ### Minor Changes
