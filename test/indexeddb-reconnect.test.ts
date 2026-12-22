@@ -4,6 +4,7 @@ import { Effect, Exit, Option, Scope } from 'effect'
 import { makeIndexedDbStorage, STORE_LAYOUT_VERSION } from '../src/domain/indexeddb-storage.js'
 import { makeIdbDatabaseName, makeIdbVersion, type IdbFactory } from '../src/domain/indexeddb-surface.js'
 import { SaveKey } from '../src/domain/storage-port.js'
+import { openDatabase, runTransaction } from '../src/domain/indexeddb-runtime.js'
 import { domException, makeFakeIndexedDb, type FakeIndexedDb } from './fake-indexeddb.js'
 import { effect } from './support/effect-test.js'
 import { sealedTestEnvelope } from './support/save-envelope.js'
@@ -125,6 +126,17 @@ describe('a lost IndexedDB connection', () => {
       const error = yield* Effect.flip(storage.put(A, envelope(1)))
       expect(error.operation).toBe('indexeddb.put')
       expect(opens).toBe(2)
+    }),
+  )
+
+  effect('is reported as is by a transaction that has no reopen hook', () =>
+    Effect.gen(function* () {
+      const database = yield* openDatabase({ factory: makeFakeIndexedDb(), databaseName: DATABASE })
+      database.close()
+
+      const error = yield* Effect.flip(runTransaction(database, 'readonly', 'indexeddb.get', undefined, () => undefined))
+      expect(error.operation).toBe('indexeddb.get')
+      expect(error.cause).toMatchObject({ name: 'InvalidStateError' })
     }),
   )
 
