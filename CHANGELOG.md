@@ -1,5 +1,11 @@
 # @nerima-games/mc-save
 
+## 0.9.1
+
+### Patch Changes
+
+- The IndexedDB adapter reopens a connection that was lost: the next operation opens the database again, once, and returns the open failure when that does not succeed. Until now every operation failed until the page was reloaded.
+
 ## 0.9.0
 
 ### Minor Changes
