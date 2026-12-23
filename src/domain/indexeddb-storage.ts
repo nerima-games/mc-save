@@ -1,5 +1,5 @@
 /** The IndexedDB-backed implementation of `StoragePort`. */
-import { Effect, Layer, Option, Result, Schema, Scope } from 'effect'
+import { Effect, Layer, Option, Result, Schema, Scope, Semaphore } from 'effect'
 import { StorageSequence, type CanonicalizationIssue } from './brand-types.js'
 import { SaveEnvelopeSchema, type SaveEnvelope } from './envelope.js'
 import { StorageError, type SaveDecodeError } from './errors.js'
@@ -176,10 +176,67 @@ const matchesExpected = (
     : sameSaveEnvelope(envelope.success, expected.value)
 }
 
-const serviceFor = (database: IdbDatabase): StorageService => ({
+type Connection = {
+  database: IdbDatabase
+  released: boolean
+  readonly reopening: Semaphore.Semaphore
+}
+
+const reopen = (
+  options: IndexedDbStorageOptions,
+  connection: Connection,
+  stale: IdbDatabase,
+): Effect.Effect<IdbDatabase, StorageError> =>
+  Effect.uninterruptible(
+    Semaphore.withPermits(
+      connection.reopening,
+      1,
+    )(
+      Effect.suspend(() => {
+        if (connection.released || connection.database !== stale) return Effect.succeed(connection.database)
+        return Effect.map(openDatabase(options), (database) => {
+          connection.database = database
+          if (connection.released) database.close()
+          return database
+        })
+      }),
+    ),
+  )
+
+type Transact = <A>(
+  mode: 'readonly' | 'readwrite',
+  operation: `indexeddb.${string}`,
+  key: SaveKey | undefined,
+  start: Parameters<typeof runTransaction<A>>[4],
+) => Effect.Effect<A, StorageError>
+
+const transactionsFor = (options: IndexedDbStorageOptions, connection: Connection): Transact =>
+  // A closed connection refuses the transaction before any request is made, so running `start` again is safe.
+  <A>(
+    mode: 'readonly' | 'readwrite',
+    operation: `indexeddb.${string}`,
+    key: SaveKey | undefined,
+    start: Parameters<typeof runTransaction<A>>[4],
+  ): Effect.Effect<A, StorageError> =>
+    Effect.suspend(() => {
+      const database = connection.database
+      let closed = false
+      return Effect.catch(
+        runTransaction<A>(database, mode, operation, key, start, () => {
+          closed = true
+        }),
+        (error) =>
+          closed
+            ? Effect.flatMap(reopen(options, connection, database), (next) =>
+                runTransaction<A>(next, mode, operation, key, start),
+              )
+            : Effect.fail(error),
+      )
+    })
+
+const serviceFor = (transact: Transact): StorageService => ({
   get: (key) =>
-    runTransaction<Option.Option<SaveEnvelope>>(
-      database,
+    transact<Option.Option<SaveEnvelope>>(
       'readonly',
       'indexeddb.get',
       key,
@@ -203,7 +260,7 @@ const serviceFor = (database: IdbDatabase): StorageService => ({
     Effect.suspend(() => {
       const decodedEnvelope = decodeSaveEnvelope(envelope, 'indexeddb.put', key)
       if (Result.isFailure(decodedEnvelope)) return Effect.fail(decodedEnvelope.failure)
-      return runTransaction<void>(database, 'readwrite', 'indexeddb.put', key, (store, deliver, onResult, fail) => {
+      return transact<void>('readwrite', 'indexeddb.put', key, (store, deliver, onResult, fail) => {
         onResult(store.get(key), (existing) => {
           const existingSeq = readSequence(existing)
           if (Result.isFailure(existingSeq)) {
@@ -239,7 +296,7 @@ const serviceFor = (database: IdbDatabase): StorageService => ({
     }),
 
   remove: (key) =>
-    runTransaction<void>(database, 'readwrite', 'indexeddb.remove', key, (store, deliver, onResult) => {
+    transact<void>('readwrite', 'indexeddb.remove', key, (store, deliver, onResult) => {
       onResult(store.delete(key), () => {
         deliver(undefined)
       })
@@ -253,8 +310,7 @@ const serviceFor = (database: IdbDatabase): StorageService => ({
       if (Result.isFailure(normalized)) return Effect.fail(normalized.failure)
       const batch = normalized.success
       if (batch.length === 0) return Effect.void
-      return runTransaction<void>(
-        database,
+      return transact<void>(
         'readwrite',
         'indexeddb.commitBatch',
         undefined,
@@ -345,8 +401,7 @@ const serviceFor = (database: IdbDatabase): StorageService => ({
         }
       }
       if (batch.length === 0) return Effect.succeed([])
-      return runTransaction<ReadonlyArray<Option.Option<SaveEnvelope>>>(
-        database,
+      return transact<ReadonlyArray<Option.Option<SaveEnvelope>>>(
         'readonly',
         'indexeddb.readBatch',
         undefined,
@@ -379,8 +434,7 @@ const serviceFor = (database: IdbDatabase): StorageService => ({
       )
     }),
 
-  keys: runTransaction<ReadonlyArray<SaveKey>>(
-    database,
+  keys: transact<ReadonlyArray<SaveKey>>(
     'readonly',
     'indexeddb.keys',
     undefined,
@@ -401,12 +455,18 @@ export const makeIndexedDbStorage = (
   options: IndexedDbStorageOptions,
 ): Effect.Effect<StorageService, StorageError, Scope.Scope> =>
   Effect.map(
-    Effect.acquireRelease(openDatabase(options), (database) =>
-      Effect.sync(() => {
-        database.close()
-      }),
+    Effect.acquireRelease(
+      Effect.map(
+        openDatabase(options),
+        (database): Connection => ({ database, released: false, reopening: Semaphore.makeUnsafe(1) }),
+      ),
+      (connection) =>
+        Effect.sync(() => {
+          connection.released = true
+          connection.database.close()
+        }),
     ),
-    serviceFor,
+    (connection) => serviceFor(transactionsFor(options, connection)),
   )
 
 export const indexedDbStorageLayer = (
