@@ -104,16 +104,20 @@ const canonicalizeUnsafe = (
     if (keys.length !== value.length || keys.some((key, index) => key !== String(index))) {
       return unsupportedValue('sparse arrays and custom array properties are not supported')
     }
-    const values: Array<Canonicalized> = []
+    const texts: Array<string> = []
+    let containsInvalidNumber = false
     for (let index = 0; index < value.length; index += 1) {
-      const child = canonicalizeUnsafe(value[index], nextAncestors)
+      const element: unknown = value[index]
+      if (typeof element === 'number' && Number.isFinite(element)) {
+        texts.push(JSON.stringify(element))
+        continue
+      }
+      const child = canonicalizeUnsafe(element, nextAncestors)
       if (Result.isFailure(child)) return child
-      values.push(child.success)
+      texts.push(child.success.text)
+      containsInvalidNumber ||= child.success.containsInvalidNumber
     }
-    return makeCanonicalized(
-      `[${values.map(({ text }) => text).join(',')}]`,
-      values.some(({ containsInvalidNumber }) => containsInvalidNumber),
-    )
+    return makeCanonicalized(`[${texts.join(',')}]`, containsInvalidNumber)
   }
 
   if (Object.getOwnPropertySymbols(value).length > 0) {
