@@ -4,7 +4,6 @@ import { Effect, Exit, Option, Scope } from 'effect'
 import { makeIndexedDbStorage, STORE_LAYOUT_VERSION } from '../src/domain/indexeddb-storage.js'
 import { makeIdbDatabaseName, makeIdbVersion, type IdbFactory } from '../src/domain/indexeddb-surface.js'
 import { SaveKey } from '../src/domain/storage-port.js'
-import { openDatabase, runTransaction } from '../src/domain/indexeddb-runtime.js'
 import { domException, makeFakeIndexedDb, type FakeIndexedDb } from './fake-indexeddb.js'
 import { effect } from './support/effect-test.js'
 import { sealedTestEnvelope } from './support/save-envelope.js'
@@ -129,15 +128,20 @@ describe('a lost IndexedDB connection', () => {
     }),
   )
 
-  effect('is reported as is by a transaction that has no reopen hook', () =>
-    Effect.gen(function* () {
-      const database = yield* openDatabase({ factory: makeFakeIndexedDb(), databaseName: DATABASE })
-      database.close()
+  effect('is not assumed for a transaction refused for another reason', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const medium = makeFakeIndexedDb()
+        medium.seed(DATABASE, STORE_LAYOUT_VERSION, 'another-store', [])
+        const { factory, state } = counting(medium)
+        const storage = yield* makeIndexedDbStorage({ factory, databaseName: DATABASE })
 
-      const error = yield* Effect.flip(runTransaction(database, 'readonly', 'indexeddb.get', undefined, () => undefined))
-      expect(error.operation).toBe('indexeddb.get')
-      expect(error.cause).toMatchObject({ name: 'InvalidStateError' })
-    }),
+        const error = yield* Effect.flip(storage.put(A, envelope(1)))
+        expect(error.operation).toBe('indexeddb.put')
+        expect(error.cause).toMatchObject({ name: 'NotFoundError' })
+        expect(state.opens).toBe(1)
+      }),
+    ),
   )
 
   effect('is not reopened after the storage scope closed', () =>
